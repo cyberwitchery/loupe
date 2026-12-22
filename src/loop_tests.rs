@@ -601,6 +601,26 @@ async fn a_full_context_is_summarized() {
 }
 
 #[tokio::test]
+async fn many_long_results_in_one_step_leave_room_for_the_model() {
+    let s = session().await;
+    std::fs::write(s.engagement.target.join("long"), "a line of forty characters, more or less\n".repeat(2000))
+        .unwrap();
+    let _stop = s.ask("read it all");
+    let (mut c, _) = s.server.accept().await.unwrap();
+    request(&mut c).await;
+    let read = json!({"function": {"name": "read", "arguments": {"path": "long"}}});
+    respond(&mut c, &[json!({"message": {"tool_calls": vec![read; 12]}}), json!({"done": true})]).await;
+    // It goes on without a summary, and each call has an answer.
+    let (mut c, _) = s.server.accept().await.unwrap();
+    let messages = request(&mut c).await["messages"].as_array().unwrap().clone();
+    let results: Vec<&str> =
+        messages.iter().filter(|m| m["role"] == "tool").map(|m| m["content"].as_str().unwrap()).collect();
+    let read = results.iter().filter(|r| r.starts_with("1\ta line")).count();
+    assert!((2..12).contains(&read), "{read}");
+    assert_eq!(results.iter().filter(|r| r.starts_with("error: not run")).count(), 12 - read);
+}
+
+#[tokio::test]
 async fn without_a_summary_the_conversation_stays() {
     let mut s = session().await;
     let stop = s.ask("audit it");

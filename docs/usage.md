@@ -27,9 +27,10 @@ listing a file does not count as opening it, and neither does an mcp server’s 
 `find | xargs cat` hides what it opens, and an answer may name a file just to say that it was not read, so loupe may name
 a file too many.
 
-when a conversation outgrows the model’s context, the model summarizes it, and goes on from the summary and its last step.
-the transcript shows where this happened, and enter on that line shows the summary. the log keeps everything, and a
-resumed session goes on from the same summary.
+when a conversation outgrows the model’s context, the model summarizes it, and goes on from the summary and its last
+step. the transcript shows where this happened, and enter on that line shows the summary. the results of one step can
+take up half of a prompt. calls beyond that are not run, and the model can make them again in the next step. the log
+keeps everything, and a resumed session goes on from the same summary.
 
 ## going back
 

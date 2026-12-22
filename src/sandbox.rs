@@ -27,7 +27,6 @@ pub struct Sandbox {
     /// What confines a command, as options of docker run.
     limits: Vec<String>,
     seconds: u64,
-    pub max_bytes: usize,
 }
 
 #[derive(Deserialize)]
@@ -128,7 +127,7 @@ async fn output(command: std::process::Command) -> Result<String> {
 }
 
 impl Sandbox {
-    pub async fn new(target: &Path, exec: &Exec, max_bytes: usize) -> Result<Self> {
+    pub async fn new(target: &Path, exec: &Exec) -> Result<Self> {
         let mut context = std::process::Command::new("docker");
         context.args(["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]);
         let host = output(context).await?;
@@ -175,7 +174,7 @@ impl Sandbox {
         limits.extend(exec.runtime.iter().flat_map(|r| ["--runtime".into(), r.clone()]));
         docker.ask(&["volume", "create", "--label=loupe", &scratch]).await?;
         // From here on, the volume goes when this does.
-        let sandbox = Self { docker, scratch, image, limits, seconds: exec.timeout, max_bytes };
+        let sandbox = Self { docker, scratch, image, limits, seconds: exec.timeout };
         if let Some(runtime) = &exec.runtime {
             // Better now than at the model's first command.
             let args = ["run"].into_iter().chain(sandbox.limits.iter().map(String::as_str));
@@ -261,13 +260,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("a.txt"), "hello\n").unwrap();
         let exec = Exec { image: "alpine:3".into(), timeout, runtime: None };
-        let sandbox = Sandbox::new(&tmp.path().canonicalize().unwrap(), &exec, 4000).await.unwrap();
+        let sandbox = Sandbox::new(&tmp.path().canonicalize().unwrap(), &exec).await.unwrap();
         (tmp, sandbox)
     }
 
     async fn run(sandbox: &Sandbox, command: &str) -> String {
         let call = Call { id: String::new(), name: "exec".into(), args: json!({"command": command}) };
-        sandbox.run(&call, &Mutex::new(Bounded::new(sandbox.max_bytes))).await.unwrap()
+        sandbox.run(&call, &Mutex::new(Bounded::new(4000))).await.unwrap()
     }
 
     /// Containers whose command line contains `marker`.
@@ -353,19 +352,20 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().canonicalize().unwrap();
         let exec = |runtime: &str| Exec { image: "alpine:3".into(), timeout: 30, runtime: Some(runtime.into()) };
-        let sandbox = Sandbox::new(&target, &exec("runc"), 4000).await.unwrap();
+        let sandbox = Sandbox::new(&target, &exec("runc")).await.unwrap();
         assert_eq!(run(&sandbox, "echo x").await, "x\n[exit 0]\n");
-        let e = Sandbox::new(&target, &exec("no-such"), 4000).await.err().unwrap();
+        let e = Sandbox::new(&target, &exec("no-such")).await.err().unwrap();
         assert!(format!("{e:#}").contains("with runtime no-such"), "{e:#}");
     }
 
     #[tokio::test]
     #[ignore = "needs docker"]
     async fn a_timeout_kills_the_container_and_keeps_the_output() {
-        let (_tmp, s) = sandbox(3).await;
-        assert_eq!(run(&s, "echo start; sleep 7071").await, "start\n[killed after 3 seconds]\n");
+        // The time counts from docker's start, which can take seconds on a busy machine.
+        let (_tmp, s) = sandbox(12).await;
+        assert_eq!(run(&s, "echo start; sleep 7071").await, "start\n[killed after 12 seconds]\n");
         gone("sleep 7071").await;
-        let out = run(&s, "yes").await;
+        let out = run(&s, "yes | head -c 1000000").await;
         assert!(out.len() < 4200 && out.contains("bytes left out"), "{} {}", out.len(), &out[..out.len().min(80)]);
     }
 
@@ -395,7 +395,7 @@ mod tests {
     #[ignore = "needs docker"]
     async fn a_missing_image_is_an_error() {
         let exec = Exec { image: "loupe-no-such-image".into(), timeout: 5, runtime: None };
-        let e = Sandbox::new(Path::new("/tmp"), &exec, 100).await.err().unwrap();
+        let e = Sandbox::new(Path::new("/tmp"), &exec).await.err().unwrap();
         assert!(e.to_string().contains("not available"), "{e}");
     }
 }

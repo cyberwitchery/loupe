@@ -17,8 +17,7 @@ prompt and the answer together.
 
 for anthropic, loupe reads the api key from the environment variable that `key_env` names (`ANTHROPIC_API_KEY` if you
 leave it out), so the key is never in the engagement file. it is not in the log or passed to mcp servers either. target
-content then leaves your machine, so check that the engagement allows it before you add the host to `allowed_hosts`. this
-provider is tested against a scripted server, and not against the api itself.
+content then leaves your machine, so check that the engagement allows it before you add the host to `allowed_hosts`.
 
 the api charges for the whole conversation on every step, so loupe asks it to cache what it has already seen. the log
 notes how many tokens of each request came from that cache.

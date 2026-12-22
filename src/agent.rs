@@ -96,6 +96,7 @@ pub struct Turn {
 
 pub const STOPPED: &str = "error: stopped by the analyst; it may have taken effect";
 const NOT_RUN: &str = "error: stopped by the analyst before this call ran";
+const NO_ROOM: &str = "not run, since the results before it take all the room of one step; make this call again now";
 
 /// What the conversation and its asides have in common.
 struct Shared {
@@ -106,6 +107,8 @@ struct Shared {
     specs: Value,
     /// Estimated tokens of the tool descriptions.
     size: usize,
+    /// How long one result may be.
+    max_bytes: usize,
     target: PathBuf,
     dir: PathBuf,
     setup: Setup,
@@ -163,7 +166,7 @@ impl Agent {
         let max_bytes = (model.budget() * 3 / 4).min(100_000);
         let tools = Tools::new(engagement.target.clone(), max_bytes);
         let sandbox = match &engagement.exec {
-            Some(exec) => Some(Sandbox::new(&engagement.target, exec, max_bytes).await?),
+            Some(exec) => Some(Sandbox::new(&engagement.target, exec).await?),
             None => None,
         };
         let servers = Servers::start(&engagement.mcp, &engagement.dir, &engagement.model.key_env, max_bytes).await?;
@@ -214,6 +217,7 @@ impl Agent {
             servers,
             specs,
             size,
+            max_bytes,
             target: engagement.target.clone(),
             dir: engagement.dir.clone(),
             setup,
@@ -480,12 +484,17 @@ impl Agent {
         answers: &mut mpsc::UnboundedReceiver<bool>,
     ) -> Result<bool> {
         let (mut stopped, mut last) = (false, 0);
+        // A summary cannot replace the last step, so its results together may take half of the prompt, at three bytes per
+        // token. That leaves room for at least two of the longest.
+        let mut room = self.shared.model.budget() * 3 / 2;
         for call in calls {
             let (mut result, mut lost) = (None, NOT_RUN);
-            let printed = Mutex::new(Bounded::new(self.shared.sandbox.as_ref().map_or(0, |s| s.max_bytes)));
+            let printed = Mutex::new(Bounded::new(self.shared.max_bytes));
             if !stopped {
                 self.emit(Event::ToolStart(call.clone()));
-                result = match unless(stop, self.permit(&call, answers)).await {
+                let fits = room >= self.shared.max_bytes;
+                let permit = async { if fits { self.permit(&call, answers).await } else { bail!(NO_ROOM) } };
+                result = match unless(stop, permit).await {
                     Some(Ok(())) => {
                         lost = STOPPED;
                         unless(stop, self.execute(&call, &printed)).await
@@ -501,6 +510,7 @@ impl Agent {
                 None if hold(&printed).is_empty() => (lost.into(), true),
                 None => (hold(&printed).ended("stopped by the analyst"), false),
             };
+            room = room.saturating_sub(content.len());
             last = self.write(Entry::Tool { call: call.clone(), output: content.clone(), failed })?;
             self.emit(Event::ToolEnd { output: content.clone(), failed });
             self.thread.history.push(Message::Tool { call, content, failed });
