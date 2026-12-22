@@ -1,0 +1,5 @@
+/target
+.DS_Store
+# engagement data never belongs in this repo.
+/engagements
+*.jsonl

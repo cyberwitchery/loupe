@@ -1,0 +1,46 @@
+name = "acme"
+# relative to this file. this file has to be outside the target.
+target = "../target"
+# the hosts that may receive the target's content. the model's has to be one of them. mcp servers are not held to this.
+allowed_hosts = ["localhost"]
+
+[model]
+provider = "ollama"
+url = "http://localhost:11434"
+name = "qwen4"
+# tokens, prompt and answer together.
+context = 32768
+
+# the same with a hosted model, which needs "api.anthropic.com" in allowed_hosts.
+# [model]
+# provider = "anthropic"
+# url = "https://api.anthropic.com"
+# name = "claude-opus-5-6"
+# context = 200000
+# # the environment variable that holds the api key.
+# key_env = "ANTHROPIC_API_KEY"
+# # low, medium, high, xhigh or max. without it, the model's own default applies.
+# effort = "medium"
+# # tokens a session may use, a million if you leave it out. cached ones count a tenth.
+# session_tokens = 1000000
+
+# optional. lets the model run commands in a container of this local image, without network.
+# [exec]
+# # built from the Dockerfile in this repo.
+# image = "loupe"
+# timeout = 600
+# # a docker runtime with a stronger boundary, such as gvisor.
+# runtime = "runsc"
+
+# optional. tools from local mcp servers, which run outside the container. the model gets the tools that only read and
+# that the pin applies to.
+# [mcp.findings]
+# command = ["findings-server", "--stdio"]
+# # set for the model, which cannot change it. use it if the server holds more than this engagement.
+# pin = { engagement = "acme" }
+# # tools to add to those. to give an exact list instead, use only = [...].
+# also = ["add_finding", "add_note", "attach"]
+# # say that attach takes either text or a path. from a path it would read any file you can read.
+# hide = ["path"]
+# # loupe asks you before each call of a tool that can write, except for these.
+# trust = ["add_note"]

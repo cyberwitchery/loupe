@@ -1,0 +1,33 @@
+[package]
+name = "loupe"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Terminal harness for due-diligence and security engagements"
+license = "Apache-2.0"
+repository = "https://github.com/cyberwitchery/loupe"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+# only for its clipboard support; everything else comes through ratatui.
+crossterm = { version = "0.29", default-features = false, features = ["osc52"] }
+ignore = "0.4"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+ratatui = "0.30"
+regex = "1"
+reqwest = { version = "0.13", features = ["json"] }
+rmcp = { version = "3.16", default-features = false, features = ["client", "transport-child-process"] }
+serde = { version = "1", features = ["derive"] }
+# keeps the order of keys, so that a provider gets its blocks back as it sent them.
+serde_json = { version = "1", features = ["preserve_order"] }
+terminal-colorsaurus = "1.0.3"
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
+toml = "1.1"
+unicode-width = "0.2"
+url = { version = "2", features = ["serde"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["net"] }
