@@ -73,7 +73,8 @@ from there you can
   there does not interrupt the conversation.
 - go back to any earlier question and branch off from it, while the original session stays as it is.
 - come back later with `--resume`.
-- let the model run commands in a container without network, to build the code and try out what it suspects.
+- let the model run commands in a container, to build the code and try out what it suspects. it has no network, unless you
+  name docker networks for it.
 - give the model tools from your own mcp servers, for instance to read what your scanners found.
 
 ## documentation

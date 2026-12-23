@@ -34,9 +34,9 @@ conversation, or a session is resumed with other tools, the model loses it and l
 ## commands
 
 if the file has an `[exec]` section, the model can run shell commands with `exec`, without asking you first. each command
-gets a new container from the image you name, with the target mounted read-only at `/target` and no network. only `/tmp`
-is writable. it lasts until loupe ends, so the model can build once and go on from there. a command may run for `timeout`
-seconds, which is ten minutes if you leave it out.
+gets a new container from the image you name, with the target mounted read-only at `/target`. it has no network unless
+`networks` names docker networks for it. only `/tmp` is writable. it lasts until loupe ends, so the model can build once
+and go on from there. a command may run for `timeout` seconds, which is ten minutes if you leave it out.
 
 loupe never pulls images, so build one first. the [Dockerfile](../Dockerfile) has common tools for reading code, such as
 git, ripgrep, jq and python:
@@ -45,9 +45,9 @@ git, ripgrep, jq and python:
 docker build -t loupe - < Dockerfile
 ```
 
-since there is no network, a project’s tests only run if the image also has its toolchain and dependencies. for a rust
-project, [rust.Dockerfile](../rust.Dockerfile) adds the crates from its lock file, so the model can build it, run its
-tests and try out what it suspects:
+since commands have no network by default, a project’s tests only run if the image also has its toolchain and
+dependencies. for a rust project, [rust.Dockerfile](../rust.Dockerfile) adds the crates from its lock file, so the model
+can build it, run its tests and try out what it suspects:
 
 ```sh
 docker build -t loupe-rust --build-arg BASE=rust:1-slim-trixie - < Dockerfile
@@ -55,6 +55,24 @@ docker build -t loupe-myproject -f rust.Dockerfile ../myproject
 ```
 
 `runtime` sets a docker runtime other than the default. [what loupe protects](security.md) says when you want one.
+
+`networks` names the docker networks the container joins, so the model can reach what runs on them by container name or
+alias. the note you write for each network goes into the tool description, so the model knows what is there without
+probing for it. loupe does not create networks, the same way it does not pull images. for a playground that stays in the
+local environment, create an internal one:
+
+```sh
+docker network create --internal \
+  -o com.docker.network.bridge.gateway_mode_ipv4=isolated playground
+```
+
+`--internal` leaves out the route to the internet. the option after it also keeps commands from the services of the
+machine that docker runs on, which they could otherwise reach at the network’s bridge address. a network without
+`--internal` leads to the internet, to your own machine and possibly to your local network, and loupe tells the model
+so. docker’s own networks, `host`, `bridge` and `none`, are refused.
+
+you can recreate a network while loupe runs. if it is then no longer internal, or has become so, commands fail until you
+restart loupe, since the model was told otherwise.
 
 ## mcp servers
 

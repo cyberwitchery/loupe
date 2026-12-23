@@ -1,5 +1,5 @@
-//! Runs shell commands in throwaway docker containers: no network, the target read-only, and only /tmp kept, until the
-//! session ends.
+//! Runs shell commands in throwaway docker containers: the target read-only, only /tmp kept until the session ends, and
+//! no network unless the engagement names docker networks for it.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -24,9 +24,20 @@ pub struct Sandbox {
     scratch: String,
     /// The image's id, so a tag that moves during a session does not change what runs.
     pub image: String,
-    /// What confines a command, as options of docker run.
+    /// What confines a command, as options of docker run. The networks are added for each command.
     limits: Vec<String>,
     seconds: u64,
+    /// The networks the engagement lets a command reach, as the model was told of them.
+    networks: Vec<Network>,
+}
+
+/// A network the engagement names.
+#[derive(Debug)]
+struct Network {
+    name: String,
+    note: String,
+    /// Docker's own word for whether the network has no route out.
+    internal: bool,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +65,23 @@ impl Docker {
         let mut command = self.command();
         command.args(args);
         output(command).await
+    }
+
+    /// The id of a network, and whether it is internal.
+    async fn network(&self, name: &str) -> Result<(String, bool)> {
+        let found = self
+            .ask(&["network", "inspect", "--format", "{{.Id}} {{.Internal}} {{.Name}}", name])
+            .await
+            .with_context(|| format!("exec network {name} is not available; loupe does not create networks"))?;
+        let [id, internal, found] = found.split(' ').collect::<Vec<_>>()[..] else {
+            bail!("docker describes network {name} as {found}");
+        };
+        // The host's network would put a command on the machine itself, and containers have no names on the bridge.
+        ensure!(
+            !["host", "bridge", "none"].contains(&found),
+            "exec cannot use docker's own network {found}; name one made with docker network create"
+        );
+        Ok((id.into(), internal == "true"))
     }
 
     /// Removes the volumes of loupes that were killed.
@@ -118,6 +146,23 @@ impl Drop for Sandbox {
     }
 }
 
+/// What a command can reach besides its container, for the tool description.
+fn reach(networks: &[Network]) -> String {
+    if networks.is_empty() {
+        return "There is no network.".into();
+    }
+    let mut text = "Commands reach these docker networks, and the containers on them by name:".to_owned();
+    for Network { name, note, internal } in networks {
+        let kind =
+            if *internal { "no internet" } else { "also leads to the internet, the analyst's machine and its network" };
+        text.push_str(&format!("\n- {name} ({kind})"));
+        if !note.is_empty() {
+            text.push_str(&format!(": {note}"));
+        }
+    }
+    text
+}
+
 async fn output(command: std::process::Command) -> Result<String> {
     let work = Command::from(command).stdin(Stdio::null()).kill_on_drop(true).output();
     let out = timeout(Duration::from_secs(15), work).await.context("docker does not answer")?;
@@ -138,6 +183,11 @@ impl Sandbox {
             .ask(&["image", "inspect", "--format", "{{.Id}}", &exec.image])
             .await
             .with_context(|| format!("exec image {} is not available; loupe does not pull images", exec.image))?;
+        let mut networks = Vec::new();
+        for (name, note) in &exec.networks {
+            let (_, internal) = docker.network(name).await?;
+            networks.push(Network { name: name.clone(), note: note.clone(), internal });
+        }
         let path = target.to_str().context("exec needs a target path that is valid utf-8")?;
         ensure!(!path.contains([',', '"', '\n']), "exec does not support , or \" in the target path");
         // The owner can read the target. Root is never used, even if it owns it.
@@ -148,7 +198,6 @@ impl Sandbox {
         let scratch = name();
         let tmp = format!("type=volume,source={scratch},target=/tmp");
         let mut limits: Vec<String> = [
-            ["--network", "none"],
             ["--cap-drop", "ALL"],
             ["--security-opt", "no-new-privileges"],
             // Docker's own filter of system calls, even if the daemon is set to use none.
@@ -174,13 +223,18 @@ impl Sandbox {
         limits.extend(exec.runtime.iter().flat_map(|r| ["--runtime".into(), r.clone()]));
         docker.ask(&["volume", "create", "--label=loupe", &scratch]).await?;
         // From here on, the volume goes when this does.
-        let sandbox = Self { docker, scratch, image, limits, seconds: exec.timeout };
-        if let Some(runtime) = &exec.runtime {
+        let sandbox = Self { docker, scratch, image, limits, seconds: exec.timeout, networks };
+        if exec.runtime.is_some() || !sandbox.networks.is_empty() {
             // Better now than at the model's first command.
-            let args = ["run"].into_iter().chain(sandbox.limits.iter().map(String::as_str));
+            let joined = sandbox.join().await?;
+            let args = ["run"].into_iter().chain(sandbox.limits.iter().chain(&joined).map(String::as_str));
             let args: Vec<&str> = args.chain(["--entrypoint", "sh", &sandbox.image, "-c", ":"]).collect();
             let started = sandbox.docker.ask(&args).await;
-            started.with_context(|| format!("cannot start a container with runtime {runtime}"))?;
+            started.with_context(|| {
+                let runtime = exec.runtime.iter().map(|r| format!("runtime {r}"));
+                let with = runtime.chain(sandbox.networks.iter().map(|n| format!("network {}", n.name)));
+                format!("cannot start a container with {}", with.collect::<Vec<_>>().join(", "))
+            })?;
         }
         Ok(sandbox)
     }
@@ -191,9 +245,10 @@ impl Sandbox {
             "description": format!(
                 "Run a shell command (sh) in a container. The target is at /target, read-only, and is the working \
                  directory. Only /tmp is writable, and what you put there stays for your next commands, so you can build \
-                 once and go on from that, or change a copy of the target there. Processes end with their command. There \
-                 is no network. The limit is {} seconds.",
-                self.seconds
+                 once and go on from that, or change a copy of the target there. Processes end with their command. The \
+                 limit is {} seconds. {}",
+                self.seconds,
+                reach(&self.networks)
             ),
             "parameters": {"type": "object", "required": ["command"], "properties": {
                 "command": {"type": "string"}
@@ -201,15 +256,32 @@ impl Sandbox {
         }})
     }
 
+    /// The options that join the networks. They may be recreated while loupe runs, so docker is asked again for each
+    /// command, which then joins by id.
+    async fn join(&self) -> Result<Vec<String>> {
+        if self.networks.is_empty() {
+            return Ok(["--network", "none"].map(str::to_owned).into());
+        }
+        let mut options = Vec::new();
+        for net in &self.networks {
+            let (id, internal) = self.docker.network(&net.name).await?;
+            ensure!(internal == net.internal, "network {} was changed while loupe runs; restart loupe", net.name);
+            options.extend(["--network".into(), id]);
+        }
+        Ok(options)
+    }
+
     /// What the command prints goes to `output` as it comes.
     pub async fn run(&self, call: &Call, output: &Mutex<Bounded>) -> Result<String> {
         let args: Args = serde_json::from_value(call.args.clone())?;
         let name = name();
+        let joined = self.join().await?;
 
         let mut command = Command::from(self.docker.command());
         command
             .args(["run", "--name", &name])
             .args(&self.limits)
+            .args(&joined)
             .args(["--entrypoint", "sh", &self.image])
             // The outer shell joins both streams, so output stays in order and docker's own errors stay apart.
             .args(["-c", "exec sh -c \"$1\" 2>&1", "sh", &args.command])
@@ -252,15 +324,20 @@ impl Sandbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use std::time::Instant;
 
     // The tests below need a local docker with alpine:3. Run them with `cargo test -- --ignored`.
 
     async fn sandbox(timeout: u64) -> (tempfile::TempDir, Sandbox) {
+        let exec = Exec { image: "alpine:3".into(), timeout, runtime: None, networks: Default::default() };
+        sandbox_for(&exec).await
+    }
+
+    async fn sandbox_for(exec: &Exec) -> (tempfile::TempDir, Sandbox) {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("a.txt"), "hello\n").unwrap();
-        let exec = Exec { image: "alpine:3".into(), timeout, runtime: None };
-        let sandbox = Sandbox::new(&tmp.path().canonicalize().unwrap(), &exec).await.unwrap();
+        let sandbox = Sandbox::new(&tmp.path().canonicalize().unwrap(), exec).await.unwrap();
         (tmp, sandbox)
     }
 
@@ -351,7 +428,12 @@ mod tests {
     async fn a_runtime_has_to_work_from_the_start() {
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().canonicalize().unwrap();
-        let exec = |runtime: &str| Exec { image: "alpine:3".into(), timeout: 30, runtime: Some(runtime.into()) };
+        let exec = |runtime: &str| Exec {
+            image: "alpine:3".into(),
+            timeout: 30,
+            runtime: Some(runtime.into()),
+            networks: Default::default(),
+        };
         let sandbox = Sandbox::new(&target, &exec("runc")).await.unwrap();
         assert_eq!(run(&sandbox, "echo x").await, "x\n[exit 0]\n");
         let e = Sandbox::new(&target, &exec("no-such")).await.err().unwrap();
@@ -394,8 +476,133 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs docker"]
     async fn a_missing_image_is_an_error() {
-        let exec = Exec { image: "loupe-no-such-image".into(), timeout: 5, runtime: None };
+        let exec =
+            Exec { image: "loupe-no-such-image".into(), timeout: 5, runtime: None, networks: Default::default() };
         let e = Sandbox::new(Path::new("/tmp"), &exec).await.err().unwrap();
         assert!(e.to_string().contains("not available"), "{e}");
+    }
+
+    /// Removes the network and the service on it when the test ends, also when it fails.
+    struct Playground {
+        net: String,
+        svc: String,
+    }
+
+    impl Drop for Playground {
+        fn drop(&mut self) {
+            let remove = |args: &[&str]| {
+                let mut command = std::process::Command::new("docker");
+                command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+                let _ = command.output();
+            };
+            remove(&["rm", "--force", &self.svc]);
+            remove(&["network", "rm", &self.net]);
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs docker"]
+    async fn a_network_reaches_its_services_and_nothing_else() {
+        // An internal network, so this also says the rest of the confinement holds with one attached.
+        let (net, svc) = (name(), name());
+        let _playground = Playground { net: net.clone(), svc: svc.clone() };
+        let docker = |args: &[&str]| {
+            let mut command = std::process::Command::new("docker");
+            command.args(args);
+            command
+        };
+        output(docker(&["network", "create", "--internal", &net])).await.unwrap();
+        // The alpine image has no http server of its own, so the service is nc running a script. The script answers
+        // without reading the request, so clients send none: a request left unread turns the close into a reset, and
+        // busybox wget then drops the answer.
+        output(docker(&[
+            "run", "--detach", "--name", &svc, "--network", &net, "alpine:3", "sh", "-c",
+            "printf '#!/bin/sh\\necho playground\\n' > /serve.sh && chmod +x /serve.sh && exec nc -lk -p 8080 -e /serve.sh",
+        ]))
+        .await
+        .unwrap();
+
+        let mut networks = BTreeMap::new();
+        networks.insert(net.clone(), "the service on port 8080".into());
+        let exec = Exec { image: "alpine:3".into(), timeout: 30, runtime: None, networks };
+        let (_tmp, s) = sandbox_for(&exec).await;
+        // The service container may still be starting.
+        for _ in 0..50 {
+            let probe = ["exec", &svc, "sh", "-c", "nc -w 3 localhost 8080 </dev/null"];
+            if output(docker(&probe)).await.is_ok_and(|out| out.contains("playground")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let out = run(&s, &format!("nc -w 3 {svc} 8080 </dev/null")).await;
+        assert!(out.contains("playground"), "{out}");
+        // The network is internal, so there is still no way out.
+        assert!(run(&s, "wget -T 2 -O- http://1.1.1.1").await.contains("unreachable"));
+        // The model is told what the network is and what is on it.
+        let spec = s.spec();
+        let description = spec["function"]["description"].as_str().unwrap();
+        assert!(description.contains(&format!("- {net} (no internet): the service on port 8080")), "{description}");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs docker"]
+    async fn a_network_that_opens_while_loupe_runs_is_not_joined() {
+        let net = name();
+        let _playground = Playground { net: net.clone(), svc: name() };
+        let create = |options: &[&str]| {
+            let mut command = std::process::Command::new("docker");
+            command.args(["network", "create"]).args(options).arg(&net);
+            command
+        };
+        let remove = || {
+            let mut command = std::process::Command::new("docker");
+            command.args(["network", "rm", &net]);
+            command
+        };
+        output(create(&["--internal"])).await.unwrap();
+        let networks = BTreeMap::from([(net.clone(), String::new())]);
+        let (_tmp, s) = sandbox_for(&Exec { image: "alpine:3".into(), timeout: 30, runtime: None, networks }).await;
+        // Recreated the same way, it is still the network the model was told of.
+        output(remove()).await.unwrap();
+        output(create(&["--internal"])).await.unwrap();
+        assert_eq!(run(&s, "echo x").await, "x\n[exit 0]\n");
+        output(remove()).await.unwrap();
+        output(create(&[])).await.unwrap();
+        let call = Call { id: String::new(), name: "exec".into(), args: json!({"command": "echo x"}) };
+        let e = s.run(&call, &Mutex::new(Bounded::new(4000))).await.unwrap_err();
+        assert!(e.to_string().contains("was changed"), "{e}");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs docker"]
+    async fn dockers_own_networks_are_refused() {
+        for own in ["host", "bridge", "none"] {
+            let networks = BTreeMap::from([(own.into(), String::new())]);
+            let exec = Exec { image: "alpine:3".into(), timeout: 5, runtime: None, networks };
+            let e = Sandbox::new(Path::new("/tmp"), &exec).await.err().unwrap();
+            assert!(e.to_string().contains("docker's own network"), "{own}: {e}");
+        }
+    }
+
+    #[test]
+    fn the_model_is_told_what_it_can_reach() {
+        assert_eq!(reach(&[]), "There is no network.");
+        let net = |name: &str, note: &str, internal| Network { name: name.into(), note: note.into(), internal };
+        assert_eq!(
+            reach(&[net("app", "the api on :8080", true), net("open", "", false)]),
+            "Commands reach these docker networks, and the containers on them by name:\n\
+             - app (no internet): the api on :8080\n\
+             - open (also leads to the internet, the analyst's machine and its network)"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs docker"]
+    async fn a_missing_network_is_an_error() {
+        let mut networks = BTreeMap::new();
+        networks.insert("loupe-no-such-network".into(), String::new());
+        let exec = Exec { image: "alpine:3".into(), timeout: 5, runtime: None, networks };
+        let e = Sandbox::new(Path::new("/tmp"), &exec).await.err().unwrap();
+        assert!(e.to_string().contains("loupe-no-such-network"), "{e}");
     }
 }

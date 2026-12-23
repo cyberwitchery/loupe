@@ -24,13 +24,18 @@ context = 32768
 # # tokens a session may use, a million if you leave it out. cached ones count a tenth.
 # session_tokens = 1000000
 
-# optional. lets the model run commands in a container of this local image, without network.
+# optional. lets the model run commands in a container of this local image.
 # [exec]
 # # built from the Dockerfile in this repo.
 # image = "loupe"
 # timeout = 600
 # # a docker runtime with a stronger boundary, such as gvisor.
 # runtime = "runsc"
+# # docker networks the container may reach, with a note per network for the model. loupe does not create them. an
+# # internal network has no route to the internet, and the option keeps commands off the machine docker runs on:
+# #   docker network create --internal -o com.docker.network.bridge.gateway_mode_ipv4=isolated playground
+# [exec.networks]
+# playground = "the target app on :8080, postgres on :5432"
 
 # optional. tools from local mcp servers, which run outside the container. the model gets the tools that only read and
 # that the pin applies to.

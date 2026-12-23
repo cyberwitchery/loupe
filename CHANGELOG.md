@@ -1,5 +1,9 @@
 # changelog
 
+## Unreleased
+
+- let the engagement name docker networks for the model’s commands, with a note per network that goes to the model
+
 ## [0.1.0] - 2026-12-23
 
 the first release.

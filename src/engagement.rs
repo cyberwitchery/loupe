@@ -32,6 +32,10 @@ pub struct Exec {
     pub timeout: u64,
     /// A docker runtime such as gvisor's runsc, for a stronger boundary than docker's default.
     pub runtime: Option<String>,
+    /// Docker networks the container may reach, with a note per network that goes to the model. loupe does not create
+    /// them; an internal network keeps the container to the local environment.
+    #[serde(default)]
+    pub networks: BTreeMap<String, String>,
 }
 
 fn default_timeout() -> u64 {
@@ -192,5 +196,32 @@ mod tests {
     fn refuses_an_engagement_file_inside_the_target() {
         let e = load("\"10.0.0.1\"", ".", "code/e.toml").unwrap_err();
         assert!(e.to_string().contains("outside the target"), "{e}");
+    }
+
+    #[test]
+    fn exec_takes_networks_with_a_note() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("code")).unwrap();
+        let path = tmp.path().join("e.toml");
+        std::fs::write(
+            &path,
+            "name = \"acme\"\ntarget = \"code\"\nallowed_hosts = [\"10.0.0.1\"]\n\
+             [model]\nprovider = \"ollama\"\nurl = \"http://10.0.0.1:11434\"\nname = \"m\"\n\
+             [exec]\nimage = \"loupe\"\n[exec.networks]\nplayground = \"the app on :8080\"\n",
+        )
+        .unwrap();
+        let networks = Engagement::load(&path).unwrap().exec.unwrap().networks;
+        assert_eq!(networks.get("playground").map(String::as_str), Some("the app on :8080"));
+        // Without the section there are no networks, and commands get none.
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("code")).unwrap();
+        let path = tmp.path().join("e.toml");
+        std::fs::write(
+            &path,
+            "name = \"acme\"\ntarget = \"code\"\nallowed_hosts = [\"10.0.0.1\"]\n\
+             [model]\nprovider = \"ollama\"\nurl = \"http://10.0.0.1:11434\"\nname = \"m\"\n[exec]\nimage = \"loupe\"\n",
+        )
+        .unwrap();
+        assert!(Engagement::load(&path).unwrap().exec.unwrap().networks.is_empty());
     }
 }

@@ -1,5 +1,5 @@
-# an image for the model's commands, with tools for reading code. loupe runs without network, so whatever the model should
-# have goes in here. for a language's own tools, start from an image that has them:
+# an image for the model's commands, with tools for reading code. commands have no network by default, so whatever
+# the model should have goes in here. for a language's own tools, start from an image that has them:
 #   docker build -t loupe-rust --build-arg BASE=rust:1-slim-trixie - < Dockerfile
 ARG BASE=debian:13-slim
 FROM $BASE
