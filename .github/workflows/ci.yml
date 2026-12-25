@@ -20,7 +20,7 @@ env:
 
 jobs:
   rust:
-    uses: cyberwitchery/.github/.github/workflows/rust-ci.yml@e1625349eecc153b060a80fd2204c03d0c72228c # main
+    uses: cyberwitchery/.github/.github/workflows/rust-ci.yml@09ea9ed2ad7249d1be32d368c353b3cbdce05ab5 # main
     with:
       coverage-threshold: 80
 
